@@ -1,0 +1,6 @@
+{
+  "name": "Jarvis",
+  "description": "Native Android AI voice assistant powered by Gemini Live, offline Vosk wake word, Android accessibility control, and the Speaking Orb.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

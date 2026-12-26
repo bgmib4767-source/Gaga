@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #000000;
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    body.dark {
+      color-scheme: dark;
+      --bg: #000000;
+    }
+    body.light {
+      color-scheme: light;
+      --bg: #FFFFFF;
+    }
+    speaking-orb {
+      width: min(86vw, 380px);
+      display: block;
+      --cap: #FFFFFF;
+      --cap-dim: rgba(255, 255, 255, 0.52);
+      --cap-w: 94%;
+      filter: grayscale(100%);
+    }
+    body.light speaking-orb {
+      filter: grayscale(100%) invert(100%);
+    }
+  </style>
+</head>
+<body class="dark">
+  <speaking-orb id="orb" state="listening" level="0.0"></speaking-orb>
+  <script src="speaking-orb.js"></script>
+  <script>
+    (function () {
+      const orb = document.getElementById('orb');
+      const validStates = new Set(['listening', 'thinking', 'searching', 'speaking', 'done']);
+
+      let nativeSpeakingActive = false;
+      let nativeLevel = 0;
+      let nativeEnv = 0;
+      let nativeOnsets = [];
+      let currentTokens = [];
+      let currentWords = [];
+      let activeWho = 'ai';
+      let lineStartTime = 0;
+
+      const syl = w => Math.max(1, (w.toLowerCase().replace(/[^a-z]/g, '').replace(/e$/, '').match(/[aeiouy]+/g) || []).length);
+
+      function hookOrbPaint() {
+        if (!orb || typeof orb.paint !== 'function' || orb.__jarvisHooked) return;
+        orb.__jarvisHooked = true;
+        const origPaint = orb.paint.bind(orb);
+        orb.paint = function (t, w, opts) {
+          if (nativeSpeakingActive && orb.state === 'speaking') {
+            const prev = nativeEnv;
+            nativeEnv += (nativeLevel - nativeEnv) * (nativeLevel > nativeEnv ? 0.55 : 0.18);
+            if (nativeEnv - prev > 0.06 && t - (nativeOnsets[nativeOnsets.length - 1] ?? -1) > 0.12) {
+              nativeOnsets.push(t);
+            }
+            nativeOnsets = nativeOnsets.filter(o => t - o < 1.2);
+            const reduce = orb.media && orb.media.matches;
+            return origPaint(t, w, {
+              env: reduce ? 0 : nativeEnv,
+              onsets: reduce ? [] : nativeOnsets
+            });
+          }
+          return origPaint(t, w, opts);
+        };
+      }
+
+      if (customElements.get('speaking-orb')) {
+        hookOrbPaint();
+      } else {
+        customElements.whenDefined('speaking-orb').then(hookOrbPaint);
+      }
+
+      window.JarvisOrb = {
+        setTheme(isDark) {
+          document.body.className = isDark ? 'dark' : 'light';
+        },
+
+        setState(state) {
+          hookOrbPaint();
+          const next = validStates.has(state) ? state : 'listening';
+          if (next === 'speaking') {
+            nativeSpeakingActive = true;
+          } else {
+            nativeSpeakingActive = false;
+            nativeLevel = 0;
+            nativeEnv = 0;
+            nativeOnsets = [];
+            if (orb.line && orb.line.live) {
+              const nowRel = Math.max(0, (orb.time || 0) - orb.line.t0);
+              orb.line.done = nowRel;
+              orb.line.live = false;
+              if (orb.line.words && orb.line.words.length) {
+                const last = orb.line.words[orb.line.words.length - 1];
+                if (last.end > nowRel) last.end = nowRel;
+              }
+            }
+          }
+          orb.state = next;
+        },
+
+        setAudioLevel(level) {
+          const val = Math.max(0, Math.min(1, Number(level) || 0));
+          orb.setAttribute('level', val.toFixed(3));
+          if (orb.state === 'speaking') {
+            nativeSpeakingActive = true;
+            nativeLevel = val;
+          }
+        },
+
+        renderCaption(text, who, timingsJson) {
+          hookOrbPaint();
+          const cleaned = String(text || '').trim();
+          if (!cleaned) {
+            this.clearCaption();
+            return;
+          }
+          const speaker = who === 'user' ? 'user' : 'ai';
+          const toks = cleaned.split(/\s+/).filter(Boolean);
+          const nowTime = orb.time || 0;
+
+          if (timingsJson && Array.isArray(timingsJson) && timingsJson.length > 0) {
+            lineStartTime = nowTime;
+            currentTokens = toks;
+            currentWords = toks.map((w, i) => {
+              const item = timingsJson[i];
+              if (item && typeof item.start === 'number' && typeof item.end === 'number') {
+                return { w, start: item.start, end: item.end };
+              }
+              const prevEnd = i > 0 ? currentWords[i - 1].end : 0;
+              const d = 0.09 + 0.075 * syl(w);
+              return { w, start: prevEnd, end: prevEnd + d };
+            });
+          } else {
+            const isContinuation = activeWho === speaker &&
+              orb.line &&
+              orb.line.live &&
+              toks.length >= currentTokens.length &&
+              currentTokens.every((t, idx) => toks[idx] === t || idx === currentTokens.length - 1);
+
+            if (!isContinuation) {
+              lineStartTime = nowTime;
+              currentTokens = [];
+              currentWords = [];
+            }
+
+            const elapsed = Math.max(0, nowTime - lineStartTime);
+            const nextWords = [];
+            let cursor = elapsed;
+            for (let i = 0; i < toks.length; i++) {
+              const w = toks[i];
+              if (i < currentWords.length && currentWords[i].w === w) {
+                nextWords.push(currentWords[i]);
+                cursor = Math.max(cursor, currentWords[i].end);
+              } else {
+                const d = 0.08 + 0.065 * syl(w) + (/[,.!?]$/.test(w) ? 0.14 : 0);
+                const start = Math.max(elapsed, cursor);
+                const end = start + d;
+                nextWords.push({ w, start, end });
+                cursor = end;
+              }
+            }
+            currentTokens = toks;
+            currentWords = nextWords;
+          }
+
+          activeWho = speaker;
+          orb.line = {
+            toks: currentTokens,
+            words: currentWords,
+            t0: lineStartTime,
+            who: speaker,
+            live: true,
+            done: speaker === 'ai' ? 999999 : (currentWords.at(-1)?.end ?? 0)
+          };
+        },
+
+        clearCaption() {
+          currentTokens = [];
+          currentWords = [];
+          orb.line = null;
+          if (typeof orb.caption === 'function') {
+            orb.caption(0, null);
+          }
+          if (orb.capEl) {
+            orb.capEl.textContent = '';
+            orb.capEl.dataset.g = '';
+          }
+          if (orb.fctx && orb.fx) {
+            orb.fctx.setTransform(1, 0, 0, 1, 0, 0);
+            orb.fctx.clearRect(0, 0, orb.fx.width, orb.fx.height);
+          }
+        },
+
+        say(text) {
+          hookOrbPaint();
+          nativeSpeakingActive = false;
+          orb.say(String(text || ''));
+        }
+      };
+    })();
+  </script>
+</body>
+</html>

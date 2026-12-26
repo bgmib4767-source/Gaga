@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Jarvis</string>
+    <string name="accessibility_service_description">Allows Jarvis to inspect screen content and perform taps, text entry, scrolling, and navigation when you explicitly request phone control.</string>
+    <string name="notification_channel_name">Jarvis Voice Listener</string>
+    <string name="notification_channel_description">Keeps offline wake-word listening active for Hey Jarvis.</string>
+    <string name="notification_listening_title">Jarvis is listening</string>
+    <string name="notification_listening_text">Say &quot;Hey Jarvis&quot; to start.</string>
+    <string name="notification_stop">Stop</string>
+</resources>
